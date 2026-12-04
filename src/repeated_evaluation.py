@@ -38,8 +38,10 @@ def repeat_evaluation(command, result_path, metric_names, num_evols, base_seed,
         # Suppress child completion markers: only the parent may report job done.
         try:
             with (artifacts / f'{index:03d}_seed_{seed}.log').open('w') as log:
-                subprocess.run([*command, '--single-evaluation', '--numEvols', '1', '--seed', str(seed), '--trials', '1'],
-                               check=True, stdout=log, stderr=subprocess.STDOUT)
+                command_items = [*command, '--single-evaluation', '--numEvols', '1', '--seed', str(seed), '--trials', '1']
+                run_command = " ".join(command_items)
+                print(f"Starting subprocess with command: {run_command}")
+                subprocess.run(command_items, check=True, stdout=log, stderr=subprocess.STDOUT)
             values = [float(value.strip()) for value in result_path.read_text().split(',')]
             if len(values) != len(metric_names):
                 raise ValueError('Repeated evaluator returned the wrong number of metrics')

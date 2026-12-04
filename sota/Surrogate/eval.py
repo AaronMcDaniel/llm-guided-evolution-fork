@@ -371,6 +371,8 @@ def log_surrogate_test_metrics(self, epoch):
     
     # Log the metrics
     self.surrogate_test_metrics.append(tau)
+    self.surrogate_test_predictions.append(mean_pred_scores.tolist())
+    self.surrogate_test_truths.append(self.test_accuracies)
     self.surrogate_test_metrics_mse.append(mse)
     print(f"Epoch {epoch}: Surrogate Test Kendall Tau = {tau:.4f}, MSE = {mse:.6f}")
     if not hasattr(self, "test_prediction_log"):
@@ -585,7 +587,7 @@ for i in range(NUM_TRIALS):
     config.search.seed = args.seed*(i+1)
     config.seed = config.search.seed
     
-    def run_experiment(optimizer_name, predictor_cls=None, predictor_kwargs=None):
+    def run_experiment(optimizer_name, predictor_cls=None, predictor_kwargs=None, baysian_kwargs=None):
         p_name = predictor_cls.__name__ if predictor_cls else "Default"
         print(f"\n\n>>> RUNNING: {optimizer_name} (Predictor: {p_name}) <<<")
         
@@ -602,7 +604,7 @@ for i in range(NUM_TRIALS):
         elif optimizer_name == "bananas":
             # Seed modules supply SurrogateUsageOptimizer (model.py / usage_* / coev seeds).
             optimizer = _model_module.SurrogateUsageOptimizer(
-                config, predictor_cls=predictor_cls, predictor_kwargs=predictor_kwargs
+                config, predictor_cls=predictor_cls, predictor_kwargs=predictor_kwargs, baysian_kwargs=baysian_kwargs
             )
             # Keep the existing evaluator metrics/logging contract while the
             # generated usage class owns the search implementation.
@@ -698,6 +700,8 @@ for i in range(NUM_TRIALS):
                 'trial': i,
                 'epochs': epochs,
                 'kendall_tau': metrics_tau,
+                'predictions': optimizer.surrogate_test_predictions,
+                'truths': optimizer.surrogate_test_truths,
                 'mse': metrics_mse,
                 'config_str': config.optimizer
             }
@@ -786,11 +790,13 @@ if not RUN_BASELINES or RUN_ALL:
         _model_module = importlib.import_module(DEFAULT_MODEL_MODULE)
         surrogate_config = _model_module.get_surrogate_config(corpus_path=SURROGATE_CORPUS_PATH)
         _predictor_kwargs = _model_module.build_predictor_kwargs(surrogate_config)
+        _baysian_kwargs = _model_module.build_baysian_kwargs(surrogate_config)
 
     history = run_experiment(
         "bananas",
         predictor_cls=LLM_NB201_Predictor,
         predictor_kwargs=_predictor_kwargs,
+        baysian_kwargs=_baysian_kwargs,
     )
 
     # run_experiment saves surrogate metrics to a JSON inside config.out_dir

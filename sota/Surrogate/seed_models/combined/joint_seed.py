@@ -23,6 +23,7 @@ import numpy as np
 from scipy.stats import norm
 from naslib.predictors.ensemble import Ensemble
 from naslib.optimizers.discrete.bananas.optimizer import Bananas
+from naslib.predictors.baysian_linear_regressor import BaysianLinearRegressor
 
 
 # --OPTION--
@@ -99,15 +100,49 @@ def build_predictor_kwargs(cfg):
     predictor_kwargs.update({key: cfg[key] for key in PREDICTOR_KWARG_KEYS[name]})
     return predictor_kwargs
 
+def build_baysian_kwargs(cfg):
+    """
+    Function to define the hyperparameters for the Baysian Linear Regressor model
+    This defines the model type, sampling parameters, and the overall graph
+    of the baysian model that is backed by PyMC distributions
+    """
+    baysian_kwargs = {
+        "model_type": "Normal",  # top level distribution of the form mu = b0 + b1*X
+        "samples": 5000,  # number of samples to pull trades off run time and model precision
+        "target_accept": 0.95,  # probability for accepting a changed value
+        "sampler": "pymc",  # never change this value
+        "seed": 6420,  # never change this value
+        "tune": 1000,  # additional number of draws to burn to ensure model starts in typical distribution
+        "chains": 4,  # The number of chains to sample. Running independent chains is important for some convergence statistics and can also reveal multiple modes in the posterior.
+        "b0_params": {  # parameters for priors of b0 prior distribution
+            "type_str": "Normal",  # distribution of the b0, any PyMC distribution is supported
+            "mu": 0,  # mean value, but changes to match kwargs of PyMC distribution defined by type_str
+            "tau": 0.001,  # tau value, but changes to match kwargs of PyMC distribution defined by type_str
+        },
+        "b1_params":{  # parameters for b1 prior distribution
+            "type_str": "Normal",  # distribution of b1, any PyMC distribution is supported
+            "mu": 0,  # mean value, but changes to match kwargs of PyMC distribution defined by type_str
+            "tau": 0.001,  # tau value, but changes to match kwargs of PyMC distribution defined by type_str
+        },
+        "model_support_params":{  # parameters for the prior distribution of support variables like sigma in the normal distribution
+            "name": "tau",  # name of the support parameter, fed into kwargs of model_type above
+            "type_str": "Gamma",  # distribution of the support parameter, any PyMC distribution is supported
+            "alpha": 0.001,  # alpha value, but changes to match kwargs of PyMC distribution defined by type_str
+            "beta": 0.001,  # beta value, but changes to match kwargs of PyMC distribution defined by type_str
+        }
+    }
+    return baysian_kwargs
+
 # --OPTION--
 # Evolve usage only; the paired surrogate is injected through predictor_cls/kwargs.
 class SurrogateUsageOptimizer(Bananas):
     """Standard BANANAS: fit ensemble, score candidates, select, evaluate."""
 
-    def __init__(self, config, zc_api=None, predictor_cls=None, predictor_kwargs=None):
+    def __init__(self, config, zc_api=None, predictor_cls=None, predictor_kwargs=None, baysian_kwargs=None):
         super().__init__(config, zc_api=zc_api)
         self.predictor_cls = predictor_cls
         self.predictor_kwargs = predictor_kwargs or {}
+        self.baysian_kwargs = baysian_kwargs or {}
 
     def _get_train(self):
         return [model.arch for model in self.train_data], [model.accuracy for model in self.train_data]
@@ -122,8 +157,8 @@ class SurrogateUsageOptimizer(Bananas):
             config=self.config,
         )
         if self.predictor_cls is not None:
-            ensemble.ensemble = [self.predictor_cls(**self.predictor_kwargs)
-                                 for _ in range(self.num_ensemble)]
+            ensemble.ensemble = [self.predictor_cls(**self.predictor_kwargs) for _ in range(self.num_ensemble)]
+            ensemble.baysian_regressors = [BaysianLinearRegressor(**self.baysian_kwargs) for k in range(self.num_ensemble)]
         return ensemble
 
     def _acquisition(self, ytrain):
@@ -149,6 +184,7 @@ class SurrogateUsageOptimizer(Bananas):
             return
         if not self.next_batch:
             xtrain, ytrain = self._get_train()
-            self.ensemble = self._get_ensemble(); self.ensemble.fit(xtrain, ytrain)
+            self.ensemble = self._get_ensemble()
+            self.ensemble.fit(xtrain, ytrain)
             self.next_batch = self._get_best_candidates(self._get_new_candidates(ytrain), self._acquisition(ytrain))
         model = self.next_batch.pop(); self._remove_from_test_set(model.arch_hash); self._set_scores(model)

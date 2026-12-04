@@ -63,6 +63,8 @@ class Bananas(MetaOptimizer):
         self.test_hashes = set()  # Store hashes of test architectures to avoid sampling them
         self.surrogate_test_metrics = [] # store KT over time
         self.surrogate_test_metrics_mse = [] # store MSE over time
+        self.surrogate_test_predictions = [] # store predictions
+        self.surrogate_test_truths = [] # store truths
         self.test_min_accuracy = -1
 
         self.zc = config.search.zc if hasattr(config.search, 'zc') else None
