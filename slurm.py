@@ -1,11 +1,11 @@
 import os
 import yaml
-
+from src.cfg.constants import *
 
 class RuntimeConfig:
     def __init__(self):
-        root_dir = os.path.dirname(os.path.abspath(__file__))
-        sota_root = os.path.join(root_dir, "sota", "Titanic")
+        root_dir = ROOT_DIR
+        sota_root = SOTA_ROOT
 
         # Allow per-cluster overrides without importing heavyweight cfg modules.
         self.ROOT_DIR = os.getenv("LLMGE_ROOT_DIR", root_dir)
@@ -15,14 +15,14 @@ class RuntimeConfig:
         )
         self.CLUSTER = os.getenv("LLMGE_CLUSTER", "pace-ice")
         self.SOTA_ROOT = os.getenv("LLMGE_SOTA_ROOT", sota_root)
-        seed_dir = os.path.join(self.SOTA_ROOT, "seed_models", "combined")
+        seed_dir = SEED_DIRECTORY
         if not os.path.isdir(seed_dir):
             seed_dir = self.SOTA_ROOT
         self.SEED_NETWORK = os.getenv(
             "LLMGE_SEED_NETWORK",
             os.path.join(seed_dir, "joint_seed.py" if seed_dir != self.SOTA_ROOT else "model.py"),
         )
-        self.PORT = int(os.getenv("LLMGE_PORT", "12676"))
+        self.PORT = PORT
 
 
 CONFIG = RuntimeConfig()

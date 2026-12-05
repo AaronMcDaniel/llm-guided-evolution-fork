@@ -23,6 +23,12 @@ Notes
 """
 
 from copy import deepcopy
+import os
+
+# for polite usage of shared resources
+os.environ["OMP_NUM_THREADS"] = "12"
+os.environ["OPENBLAS_NUM_THREADS"] = "12"
+os.environ["MKL_NUM_THREADS"] = "12"
 
 import arviz as az
 import numpy as np

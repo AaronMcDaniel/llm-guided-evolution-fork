@@ -6,7 +6,7 @@ os.environ["OMP_NUM_THREADS"] = "4"
 os.environ["MKL_NUM_THREADS"] = "4" 
 os.environ["OPENBLAS_NUM_THREADS"] = "4"
 
-import torch
+# import torch
 import numpy as np
 import logging
 from scipy.stats import norm
@@ -451,8 +451,8 @@ if not _coevolution:
 # =============================================================================
 # STRICTLY MINIMAL PATCH: SPEED + ACCURACY FIX
 # =============================================================================
-import torch
-import torch.nn as nn
+# import torch
+# import torch.nn as nn
 from naslib.search_spaces.core import primitives as core_ops
 from naslib.search_spaces.nasbench201 import primitives as nb201_ops
 import naslib.search_spaces.nasbench201.conversions as conversions_mod
@@ -785,6 +785,7 @@ if not RUN_BASELINES or RUN_ALL:
 
     try:
         _predictor_kwargs = _model_module.build_predictor_kwargs(surrogate_config)
+        _baysian_kwargs = _model_module.build_baysian_kwargs(surrogate_config)
     except Exception as exc:
         print(f"[Evaluator] Invalid predictor configuration for {args.model}; falling back to {DEFAULT_MODEL_MODULE}: {exc}")
         _model_module = importlib.import_module(DEFAULT_MODEL_MODULE)
