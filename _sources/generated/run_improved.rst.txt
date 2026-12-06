@@ -1,0 +1,61 @@
+﻿run\_improved
+=============
+
+.. automodule:: run_improved
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      active_block_indices
+      box_print
+      check4job_completion
+      check4model2run
+      check4results
+      check_and_update_fitness
+      check_contents_for_error
+      create_bash_file
+      create_individual
+      create_population
+      customCrossover
+      customMutation
+      delayed_creation_check
+      delayed_mate_check
+      delayed_mutate_check
+      discover_seed_models
+      evalModel
+      extract_generation
+      fill_template_slots
+      generate_random_string
+      generate_template
+      llm_server_reachable
+      load_checkpoint
+      load_yaml
+      mean_metric
+      prefer_lower_mse
+      print_ancestry
+      print_job_info
+      print_population
+      print_scores
+      remove_duplicates
+      resolve_prompt_glob
+      retrieve_base_code
+      save_checkpoint
+      split_file
+      submit_bash
+      submit_run
+      true_nsga2
+      update_ancestry
+      update_individual
+      wait_for_llm_server
+      write_bash_script
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      HallOfFame
+      ParetoFront
+      partial
+   

@@ -1,0 +1,27 @@
+﻿llm\_crossover
+==============
+
+.. automodule:: llm_crossover
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      active_block_indices
+      augment_network
+      block_note
+      box_print
+      clean_code_from_llm
+      extract_note
+      fill_prompt_template
+      generate_augmented_code
+      llm_code_qc
+      reject_reason
+      retrieve_base_code
+      split_file
+      str2bool
+      submit_mixtral
+      submit_mixtral_hf
+      write_augmented_code
+   
