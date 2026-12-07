@@ -30,6 +30,7 @@ kappa = 1  # Minimum attempted partners per candidate
 COMPOSITION_EXPORTS = {
     "get_surrogate_config": "surrogate",
     "build_predictor_kwargs": "surrogate",
+    "build_baysian_kwargs": "surrogate",
     "SurrogateUsageOptimizer": "usage",
 }
 

@@ -520,7 +520,7 @@ def submit_run(gene_id):
             successful_sub_flag = False
             job_id = None
         return successful_sub_flag, job_id, local_output
-    
+
     out_dir = os.path.join(OUTPUT_DIR, str(GENERATION))
     file_path = os.path.join(out_dir, f'{gene_id}_model.sh')
     successful_sub_flag, job_id, local_output = submit_bash_py(file_path, gene_id)
@@ -535,6 +535,10 @@ def evalModel(individual):
     return None
 
 def check4model2run(gene_id):
+    """
+    Function to submit a model for evaluation
+    """
+    print(f"Attempting to start evaluation for {gene_id}")
     print(f'Checking for: SOTA_ROOT {VARIANT_DIR}/{MODEL}_{gene_id}.py')
     check_exist = f'{VARIANT_DIR}/{MODEL}_{gene_id}.py'
     
@@ -807,6 +811,7 @@ def delayed_mate_check(offspring):
 
 def delayed_creation_check(offspring):
     if DELAYED_CHECK is True:
+        unique_inds = []
         for individual in offspring:
             k = individual[0]
             if k in GLOBAL_DATA and GLOBAL_DATA[k]["status"] == "DELAYED_CHECK":
@@ -817,6 +822,12 @@ def delayed_creation_check(offspring):
                     job_id = GLOBAL_DATA[k]["job_id"]
                     print(f'Checking for Job Completion: {job_id} for {gene_id}', flush=True)
                     job_done = check4job_completion(job_id, extension="evolution/")
+                    # start evaluation as soon as possible to for maximum parallelization and fast development
+                    if job_done:
+                        unique_inds = remove_duplicates(unique_inds + [individual])
+                        if individual in unique_inds:
+                            # only evaluate unique individuals
+                            check4model2run(gene_id)
                   
     return offspring
 

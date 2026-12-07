@@ -6,7 +6,7 @@ os.environ["OMP_NUM_THREADS"] = "4"
 os.environ["MKL_NUM_THREADS"] = "4" 
 os.environ["OPENBLAS_NUM_THREADS"] = "4"
 
-import torch
+# import torch
 import numpy as np
 import logging
 from scipy.stats import norm
@@ -68,6 +68,7 @@ parser.add_argument(
 parser.add_argument("--coevolution", action="store_true", help="Keep the paired usage optimizer policy")
 parser.add_argument('--parent_gene', type=str, default=None, help='Parent gene id for analysis logs')
 parser.add_argument('--outer_generation', type=int, default=None, help='LLM-GE generation index for analysis logs')
+parser.add_argument('--bays', default=False, action="store_true", help='Flag to use additional baysian regressor')
 custom_args, remaining = parser.parse_known_args()
 _coevolution = custom_args.coevolution or custom_args.usage_individual
 
@@ -159,10 +160,11 @@ config.save_arch_weights = False
 config.search.num_init = args.num_init
 config.search.k = 10
 config.search.epochs = SEARCH_BUDGET if _coevolution else args.epochs
+config.bays = args.bays
 config.search.num_candidates = 100
 config.out_dir = os.path.join(SURROGATE_RUN_DIR, gene_id)
 config.debug_predictor = True
-config.search.num_ensemble = 3
+config.search.num_ensemble = 1
 config.search.num_arches_to_mutate = 16
 config.search.max_mutations = 3
 config.search.checkpoint_freq = 10000
@@ -301,7 +303,7 @@ if not _coevolution:
 dataset_api = get_dataset_api(config.search_space, config.dataset)
 
 # --- MONKEY PATCH TO DEBUG TIMING ---
-def debug_new_epoch(self, epoch):
+def debug_new_epoch(self, epoch, output_dir=None):
     import time
     from scipy.stats import kendalltau
     self.current_epoch = epoch
@@ -343,7 +345,7 @@ def debug_new_epoch(self, epoch):
             print(f"[Debug] Selection finished in {t4-t3:.2f}s")
             
             # Compute Kendall Tau on test set (only when ensemble is retrained)
-            log_surrogate_test_metrics(self, epoch)
+            log_surrogate_test_metrics(self, epoch, output_dir=output_dir)
 
         # 5. Evaluation
         print(f"[Debug] Evaluating architecture {len(self.next_batch)}...")
@@ -354,7 +356,7 @@ def debug_new_epoch(self, epoch):
         print(f"[Debug] Evaluation finished in {time.time()-t5:.2f}s")
 
 
-def log_surrogate_test_metrics(self, epoch):
+def log_surrogate_test_metrics(self, epoch, output_dir=None):
     """Score self.ensemble on the held-out test set; this is the gene's fitness signal."""
     from scipy.stats import kendalltau
     pred_scores = self.ensemble.query(self.test_data)  # Shape: (num_ensemble, num_test)
@@ -365,13 +367,29 @@ def log_surrogate_test_metrics(self, epoch):
     tau, _ = kendalltau(self.test_accuracies, mean_pred_scores)
     self.paired_targets = list(self.test_accuracies)
     self.paired_predictions = list(mean_pred_scores)
+
+    # calculate kendall tau on top 10 percent
+    accs_argsort = np.argsort(self.test_accuracies)[::-1]  # highest accs first
+    ten_per_count = int(len(accs_argsort) * 0.1)
+    top_10p_accs_ids = accs_argsort[:ten_per_count]
+    top10p_test_accs = [self.test_accuracies[idx] for idx in top_10p_accs_ids]
+    top10p_pred_scores = [mean_pred_scores[idx] for idx in top_10p_accs_ids]
+    tau_top10p, _ = kendalltau(top10p_test_accs, top10p_pred_scores)
+    
+    # get train data so we know how much data used for this epoch
+    xtrain, ytrain = self._get_train()
     
     # Calculate MSE (Mean Squared Error)
     mse = np.mean((np.array(self.test_accuracies) - mean_pred_scores) ** 2)
     
     # Log the metrics
     self.surrogate_test_metrics.append(tau)
+    self.surrogate_test_predictions.append(mean_pred_scores.tolist())
+    self.surrogate_test_truths.append(self.test_accuracies)
     self.surrogate_test_metrics_mse.append(mse)
+    self.surrogate_test_metrics_top10p.append(tau_top10p)
+    self.surrogate_test_metrics_sizes.append(len(self.test_accuracies)) # Size of test sets
+    self.surrogate_train_sizes.append(len(xtrain))
     print(f"Epoch {epoch}: Surrogate Test Kendall Tau = {tau:.4f}, MSE = {mse:.6f}")
     if not hasattr(self, "test_prediction_log"):
         self.test_prediction_log = []
@@ -388,6 +406,10 @@ def log_surrogate_test_metrics(self, epoch):
             trial=getattr(args, "trial", 0),
         )
     )
+
+    # log analysis as needed
+    if output_dir is not None:
+        self.ensemble.analyze(os.path.join(output_dir, "baysian_analysis"), self.test_data, self.test_accuracies)
 
 
 def log_trajectory_point(self, model, epoch):
@@ -449,8 +471,8 @@ if not _coevolution:
 # =============================================================================
 # STRICTLY MINIMAL PATCH: SPEED + ACCURACY FIX
 # =============================================================================
-import torch
-import torch.nn as nn
+# import torch
+# import torch.nn as nn
 from naslib.search_spaces.core import primitives as core_ops
 from naslib.search_spaces.nasbench201 import primitives as nb201_ops
 import naslib.search_spaces.nasbench201.conversions as conversions_mod
@@ -585,15 +607,16 @@ for i in range(NUM_TRIALS):
     config.search.seed = args.seed*(i+1)
     config.seed = config.search.seed
     
-    def run_experiment(optimizer_name, predictor_cls=None, predictor_kwargs=None):
+    def run_experiment(optimizer_name, predictor_cls=None, predictor_kwargs=None, baysian_kwargs=None):
         p_name = predictor_cls.__name__ if predictor_cls else "Default"
         print(f"\n\n>>> RUNNING: {optimizer_name} (Predictor: {p_name}) <<<")
         
+        bays_str = "Baysian" if config.bays else "Nonbaysian"
         if p_name == "LLM_NB201_Predictor":
             base_pred = predictor_kwargs['base_predictor_cls'].__name__
-            config.optimizer = f"{p_name}_{base_pred}_{optimizer_name}"
+            config.optimizer = f"{p_name}_{base_pred}_{optimizer_name}_{bays_str}"
         else:
-            config.optimizer = f"{p_name}_{optimizer_name}"
+            config.optimizer = f"{p_name}_{optimizer_name}_{bays_str}"
         set_config_save()
 
         # 1. Select Optimizer
@@ -602,7 +625,8 @@ for i in range(NUM_TRIALS):
         elif optimizer_name == "bananas":
             # Seed modules supply SurrogateUsageOptimizer (model.py / usage_* / coev seeds).
             optimizer = _model_module.SurrogateUsageOptimizer(
-                config, predictor_cls=predictor_cls, predictor_kwargs=predictor_kwargs
+                config, predictor_cls=predictor_cls, predictor_kwargs=predictor_kwargs, baysian_kwargs=baysian_kwargs,
+                use_baysian=config.bays
             )
             # Keep the existing evaluator metrics/logging contract while the
             # generated usage class owns the search implementation.
@@ -680,6 +704,9 @@ for i in range(NUM_TRIALS):
         # can still be written if downstream viz fails.
         if hasattr(optimizer, 'surrogate_test_metrics') and len(optimizer.surrogate_test_metrics) > 0:
             metrics_tau = optimizer.surrogate_test_metrics
+            metrics_tau_top_10p = optimizer.surrogate_test_metrics_top10p
+            test_sizes = optimizer.surrogate_test_metrics_sizes
+            train_sizes = optimizer.surrogate_train_sizes
             metrics_mse = optimizer.surrogate_test_metrics_mse if hasattr(optimizer, 'surrogate_test_metrics_mse') else []
             epochs = list(range(len(metrics_tau)))
 
@@ -698,8 +725,15 @@ for i in range(NUM_TRIALS):
                 'trial': i,
                 'epochs': epochs,
                 'kendall_tau': metrics_tau,
+                'metrics_tau_top_10p': metrics_tau_top_10p,
+                'test_sizes': test_sizes,
+                'train_sizes': train_sizes,
+                # 'predictions': optimizer.surrogate_test_predictions,
+                # 'truths': optimizer.surrogate_test_truths,
                 'mse': metrics_mse,
-                'config_str': config.optimizer
+                'config_str': config.optimizer,
+                'use bays': config.bays,
+                'baysian_kwargs': baysian_kwargs
             }
 
             metrics_path = os.path.join(config.save, f"surrogate_metrics_trial_{i}_seed_{config.search.seed}.json")
@@ -709,6 +743,8 @@ for i in range(NUM_TRIALS):
         else:
             metrics_tau = []
             metrics_mse = []
+            metrics_tau_top_10p = []
+            train_sizes = []
             epochs = []
 
         try:
@@ -742,20 +778,29 @@ for i in range(NUM_TRIALS):
                 print("No prediction records found for analysis table.")
 
             if metrics_tau:
-                fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 10))
-                ax1.plot(epochs, metrics_tau, marker='o', linestyle='-', color='b', label='Kendall Tau')
+                fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 10))
+
+                ax1.plot(train_sizes, metrics_tau_top_10p, marker='o', linestyle='-', label='Kendall Tau Top 10%')
                 ax1.set_title(f'Surrogate Kendall Tau on Test Set ({config.optimizer})')
-                ax1.set_xlabel('Search Iterations (Model Updates)')
-                ax1.set_ylabel('Kendall Tau')
+                ax1.set_xlabel('Train Samples')
+                ax1.set_ylabel('Kendall Tau Top 10%')
                 ax1.grid(True)
                 ax1.legend()
+
+                ax2.plot(train_sizes, metrics_tau, marker='o', linestyle='-', label='Kendall Tau')
+                ax2.set_title(f'Surrogate Kendall Tau on Test Set ({config.optimizer})')
+                ax2.set_xlabel('Train Samples')
+                ax2.set_ylabel('Kendall Tau')
+                ax2.grid(True)
+                ax2.legend()
                 if metrics_mse:
-                    ax2.plot(epochs, metrics_mse, marker='s', linestyle='-', color='r', label='MSE')
-                    ax2.set_title(f'Surrogate MSE on Test Set ({config.optimizer})')
-                    ax2.set_xlabel('Search Iterations (Model Updates)')
-                    ax2.set_ylabel('MSE')
-                    ax2.grid(True)
-                    ax2.legend()
+                    ax3.plot(train_sizes, metrics_mse, marker='s', linestyle='-', label='MSE')
+                    ax3.set_title(f'Surrogate MSE on Test Set ({config.optimizer})')
+                    ax3.set_xlabel('Train Samples')
+                    ax3.set_ylabel('MSE')
+                    ax3.set_yscale("log")
+                    ax3.grid(True)
+                    ax3.legend()
                 else:
                     ax2.text(0.5, 0.5, 'MSE data not available',
                              ha='center', va='center', transform=ax2.transAxes)
@@ -781,16 +826,19 @@ if not RUN_BASELINES or RUN_ALL:
 
     try:
         _predictor_kwargs = _model_module.build_predictor_kwargs(surrogate_config)
+        _baysian_kwargs = _model_module.build_baysian_kwargs(surrogate_config)
     except Exception as exc:
         print(f"[Evaluator] Invalid predictor configuration for {args.model}; falling back to {DEFAULT_MODEL_MODULE}: {exc}")
         _model_module = importlib.import_module(DEFAULT_MODEL_MODULE)
         surrogate_config = _model_module.get_surrogate_config(corpus_path=SURROGATE_CORPUS_PATH)
         _predictor_kwargs = _model_module.build_predictor_kwargs(surrogate_config)
+        _baysian_kwargs = _model_module.build_baysian_kwargs(surrogate_config)
 
     history = run_experiment(
         "bananas",
         predictor_cls=LLM_NB201_Predictor,
         predictor_kwargs=_predictor_kwargs,
+        baysian_kwargs=_baysian_kwargs,
     )
 
     # run_experiment saves surrogate metrics to a JSON inside config.out_dir

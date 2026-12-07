@@ -14,6 +14,7 @@ from naslib.predictors.gp import (
     VarSparseGPPredictor,
     GPWLPredictor,
 )
+from naslib.predictors.baysian_linear_regressor import BaysianLinearRegressor
 from naslib.predictors.omni_ngb import OmniNGBPredictor
 from naslib.predictors.omni_seminas import OmniSemiNASPredictor
 from naslib.utils.encodings import EncodingType
@@ -29,7 +30,8 @@ class Ensemble(Predictor):
         hpo_wrapper=True,
         config=None,
         zc=None,
-        zc_only=None
+        zc_only=None,
+        use_baysian=False
     ):
         self.num_ensemble = num_ensemble
         self.predictor_type = predictor_type
@@ -39,6 +41,9 @@ class Ensemble(Predictor):
         self.config = config
         self.hyperparams = None
         self.ensemble = None
+        self.use_baysian = use_baysian
+        self.baysian_train_prop = 0.2
+        self.baysian_regressors = None
         self.zc = zc
         self.zc_only = zc_only
 
@@ -131,14 +136,14 @@ class Ensemble(Predictor):
             ),
         }
 
-        return [
-            copy.deepcopy(trainable_predictors[self.predictor_type])
-            for _ in range(self.num_ensemble)
-        ]
+        baysian_regressors = [BaysianLinearRegressor() for k in range(self.num_ensemble)]
+
+        ensemble = [copy.deepcopy(trainable_predictors[self.predictor_type]) for _ in range(self.num_ensemble)]
+        return ensemble, baysian_regressors
 
     def fit(self, xtrain, ytrain, train_info=None):
         if self.ensemble is None:
-            self.ensemble = self.get_ensemble()
+            self.ensemble, self.baysian_regressors = self.get_ensemble()
 
         if self.hyperparams is None and hasattr(
             self.ensemble[0], "default_hyperparams"
@@ -150,7 +155,23 @@ class Ensemble(Predictor):
 
         train_errors = []
         for i in range(self.num_ensemble):
-            train_error = self.ensemble[i].fit(xtrain, ytrain, train_info)
+            if self.use_baysian:
+                # split training into baysian and base regressor sets
+                num_baysian_train = int(len(xtrain) * self.baysian_train_prop)
+                print(f"Ensemble training baysian regressor with {num_baysian_train} data points")
+                xtrain_base, ytrain_base = xtrain[:-num_baysian_train], ytrain[:-num_baysian_train]
+                xtrain_bays, ytrain_bays = xtrain[-num_baysian_train:], ytrain[-num_baysian_train:]
+                train_error = self.ensemble[i].fit(xtrain_base, ytrain_base, train_info)
+    
+                # Fit the baysian regressor
+                x_pred = self.ensemble[i].query(xtrain_bays, train_info)
+                self.baysian_regressors[i].fit(x_pred, ytrain_bays)
+                train_pred = self.baysian_regressors[i].predict(x_pred)
+                # uses MAE just like the naslib.predictors.trees.BaseTree
+                train_error = np.mean(abs(train_pred-ytrain_bays))
+            else:
+                train_error = self.ensemble[i].fit(xtrain, ytrain, train_info)
+
             train_errors.append(train_error)
 
         return train_errors
@@ -158,14 +179,26 @@ class Ensemble(Predictor):
     def query(self, xtest, info=None):
         predictions = []
         for i in range(self.num_ensemble):
-            prediction = self.ensemble[i].query(xtest, info)
+            base_prediction = self.ensemble[i].query(xtest, info)
+            if self.use_baysian:
+                # add in the baysian linear regressor inference
+                prediction = self.baysian_regressors[i].predict(base_prediction)
+            else:
+                prediction = base_prediction
             predictions.append(prediction)
 
         return np.array(predictions)
 
+    def analyze(self, output_dir, xtest, ytest, info=None):
+        if self.use_baysian:
+            for i in range(self.num_ensemble):
+                base_prediction = self.ensemble[i].query(xtest, info)
+                self.baysian_regressors[i].analyze_model(output_dir, base_prediction, ytest)
+
+
     def set_hyperparams(self, params):
         if self.ensemble is None:
-            self.ensemble = self.get_ensemble()
+            self.ensemble, self.baysian_regressors = self.get_ensemble()
 
         for model in self.ensemble:
             model.set_hyperparams(params)
@@ -174,7 +207,7 @@ class Ensemble(Predictor):
 
     def set_random_hyperparams(self):
         if self.ensemble is None:
-            self.ensemble = self.get_ensemble()
+            self.ensemble, self.baysian_regressors = self.get_ensemble()
 
         if self.hyperparams is None and hasattr(
             self.ensemble[0], "default_hyperparams"
@@ -204,7 +237,7 @@ class Ensemble(Predictor):
         the predictor.
         """
         if self.ensemble is None:
-            self.ensemble = self.get_ensemble()
+            self.ensemble, self.baysian_regressors = self.get_ensemble()
 
         for model in self.ensemble:
             assert hasattr(

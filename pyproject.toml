@@ -51,6 +51,11 @@ dependencies = [
     "xgboost",
     "nasbench-pytorch",
     "nasbench301",
+    "pymc",
+    "arviz",
+    "arviz_plots",
+    "arviz_stats",
+
 ]
 
 [tool.uv.sources]
