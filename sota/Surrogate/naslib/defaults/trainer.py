@@ -111,7 +111,7 @@ class Trainer(object):
         for e in range(start_epoch, self.epochs):
 
             start_time = time.time()
-            self.optimizer.new_epoch(e)
+            self.optimizer.new_epoch(e, output_dir=self.config.save)
 
             if self.optimizer.using_step_function:
                 for step, data_train in enumerate(self.train_queue):

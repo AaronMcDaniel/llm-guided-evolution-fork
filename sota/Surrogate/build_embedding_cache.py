@@ -12,7 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-CORPUS = "/storage/ice-shared/vip-vvk/data/AOT/psomu3/codenas/nasbench201_corpus_pytorch_corrected.csv"
+# CORPUS_DIR = "/storage/ice-shared/vip-vvk/data/AOT/psomu3/codenas"
+CORPUS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "naslib", "codenas"))
+CORPUS = os.path.join(CORPUS_DIR, "nasbench201_corpus_pytorch_corrected.csv")
 COL = "codellama_python_7b_pytorch_code_exclude_helper_embedding"
 CACHE_DIR = Path(__file__).resolve().parent / "data" / "embedding_cache"
 

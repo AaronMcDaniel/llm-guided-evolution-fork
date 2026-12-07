@@ -30,7 +30,8 @@ class Ensemble(Predictor):
         hpo_wrapper=True,
         config=None,
         zc=None,
-        zc_only=None
+        zc_only=None,
+        use_baysian=False
     ):
         self.num_ensemble = num_ensemble
         self.predictor_type = predictor_type
@@ -40,7 +41,7 @@ class Ensemble(Predictor):
         self.config = config
         self.hyperparams = None
         self.ensemble = None
-        self.use_baysian = True
+        self.use_baysian = use_baysian
         self.baysian_train_prop = 0.2
         self.baysian_regressors = None
         self.zc = zc
@@ -187,6 +188,13 @@ class Ensemble(Predictor):
             predictions.append(prediction)
 
         return np.array(predictions)
+
+    def analyze(self, output_dir, xtest, ytest, info=None):
+        if self.use_baysian:
+            for i in range(self.num_ensemble):
+                base_prediction = self.ensemble[i].query(xtest, info)
+                self.baysian_regressors[i].analyze_model(output_dir, base_prediction, ytest)
+
 
     def set_hyperparams(self, params):
         if self.ensemble is None:

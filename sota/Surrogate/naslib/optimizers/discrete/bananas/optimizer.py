@@ -62,6 +62,9 @@ class Bananas(MetaOptimizer):
         self.test_accuracies = []
         self.test_hashes = set()  # Store hashes of test architectures to avoid sampling them
         self.surrogate_test_metrics = [] # store KT over time
+        self.surrogate_test_metrics_sizes = [] # Size of test sets
+        self.surrogate_train_sizes = []  # size of the train sets
+        self.surrogate_test_metrics_top10p = [] # Kendall tau on the top 10% of data
         self.surrogate_test_metrics_mse = [] # store MSE over time
         self.surrogate_test_predictions = [] # store predictions
         self.surrogate_test_truths = [] # store truths
@@ -429,6 +432,12 @@ class Bananas(MetaOptimizer):
                 
                 # Calculate Kendall Tau (Ranking Correlation)
                 tau, _ = kendalltau(self.test_accuracies, pred_scores)
+
+                # calculate kendall tau on top 10 percent
+                accs_argsort = np.argsort(self.test_accuracies)[::-1]  # highest accs first
+                ten_per_count = int(len(accs_argsort) * 0.1)
+                top_10p_accs_ids = accs_argsort[:ten_per_count]
+                tau_top10p, _ = kendalltau(self.test_accuracies[top_10p_accs_ids], pred_scores[top_10p_accs_ids])
                 
                 # Calculate MSE (Mean Squared Error)
                 mse = np.mean((np.array(self.test_accuracies) - np.array(pred_scores)) ** 2)
@@ -436,6 +445,9 @@ class Bananas(MetaOptimizer):
                 # Log the metrics
                 self.surrogate_test_metrics.append(tau)
                 self.surrogate_test_metrics_mse.append(mse)
+                self.surrogate_test_metrics_top10p.append(tau_top10p)
+                self.surrogate_test_metrics_sizes.append(len(self.test_accuracies)) # Size of test sets
+                self.surrogate_train_sizes.append(len(self.train_data))
                 logger.info(f"Epoch {epoch}: Surrogate Test Kendall Tau = {tau:.4f}, MSE = {mse:.6f}")
                 # -----------------------------------------------
                 # define an acquisition function

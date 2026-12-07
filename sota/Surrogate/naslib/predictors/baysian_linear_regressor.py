@@ -31,6 +31,8 @@ os.environ["OPENBLAS_NUM_THREADS"] = "12"
 os.environ["MKL_NUM_THREADS"] = "12"
 
 import arviz as az
+import arviz_plots as azp
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pymc as pm
@@ -67,6 +69,8 @@ class BaysianLinearRegressor:
                 model_support_params=None,
                 tune=2000,
                 chains=4,
+                local_inference=0,
+                predict_samples=100,
                 link="identity"):
         """
         Class for wrapping a 1D Baysian Linear Regressor using pymc as the backend.
@@ -86,6 +90,8 @@ class BaysianLinearRegressor:
         self.link = link
         self.b0_params = b0_params
         self.b1_params = b1_params
+        self.local_inference = local_inference
+        self.predict_samples = predict_samples
         self.model_support_params = model_support_params
         # Avoid mutable default arguments shared across instances.
         self.b0_params = deepcopy(b0_params) if b0_params is not None else {
@@ -111,6 +117,7 @@ class BaysianLinearRegressor:
             raise ValueError("link must be either 'identity' or 'exp'.")
 
         self.model = None
+        self.pm_model = None
         self.trace = None
         self.idata = None
         self.X_train = None
@@ -123,17 +130,114 @@ class BaysianLinearRegressor:
         Identifies if model type requires additional variables besides mean
         """
         if type_str in ["Exponential", "Poisson"]:
-            return True
-        else:
             return False
+        else:
+            return True
 
     def save_model_to_png(self, png_location="model"):
         """
         Saves a graph representation of the model to a png located at png_location
         uses pm.model_to_graphviz
         """
-        g = pm.model_to_graphviz(self.model)
+        g = pm.model_to_graphviz(self.pm_model)
         g.render(png_location, format="png")
+
+    def analyze_model(self, output_dir, xtest, ytest):
+        """
+        provides an analysis of the model assuming it has been trained.
+        In case of multi-iteration evaluation a numerical prefix is added to the output directory
+        ensurung that each step's results are saved to disk without overriding previous steps
+        """
+        if self._fitted == False:
+            return  # can't analyze an unfitted model
+        # get lowest free number for analysis dir
+        for i in range(100):
+            current_output_dir = f"{output_dir}_{i:03d}"
+            if not os.path.exists(current_output_dir):
+                break
+
+        # show the model
+        os.makedirs(current_output_dir)
+        self.save_model_to_png(os.path.join(current_output_dir, "model"))
+
+
+        # naslib and az version 1.1.0 where I can get this to work are incompatible because of conflicting numpy requirements
+        # had to remove "stable" kwarg from /home/aaron/GaTech/GradSchool/ISYE6420/Project/llm-guided-evolution-infrastructure/.venv/lib/python3.12/site-packages/xarray_einstats/__init__.py:L49
+        # ppc dist (this didn't work because of *** TypeError: sort() got an unexpected keyword argument 'stable')
+        posterior_data = pm.sample_posterior_predictive(self.trace, self.pm_model)
+        azp.plot_ppc_dist(posterior_data, kind="ecdf")
+        plt.title("PPC Dist")
+        plt.tight_layout()
+        plt.savefig(os.path.join(current_output_dir, "ppc_dist.png"))
+        plt.show()
+        plt.close()
+
+        # trace
+        summary = az.summary(self.trace, hdi_prob=0.95)
+        summary.to_csv(os.path.join(current_output_dir, "summary_trace.csv"))
+
+        # TODO: compare predictions to truth in test set
+        preds_test, mu, tau = self.predict(xtest, return_samples=True)
+        pred_std = 1/(tau**0.5)
+        preds_train = self.predict(self.X_train)
+
+        input_argsort = np.argsort(xtest)
+
+        fig, axes = plt.subplots(3, 1, figsize=(10, 10))
+        axes[0].scatter(xtest, ytest, label="Truth")
+        # axes[0].errorbar(xtest[input_argsort], preds_test[input_argsort], yerr=pred_std[input_argsort], c="r", label="Test Preds with STD")
+        axes[0].scatter(xtest, preds_test, color="orange", label="BRAIN", alpha=0.5)
+        axes[0].scatter(xtest, xtest, color="purple", label="Baseline", alpha=0.5)
+        axes[0].set_xlabel("Input")
+        axes[0].set_ylabel("Output")
+        axes[0].legend()
+        axes[0].grid(True)
+        axes[0].set_title(f"Predictions and truths")
+
+        axes[1].scatter(ytest, preds_test - ytest, label="prediction", alpha=0.5)
+        axes[1].scatter(ytest, xtest - ytest, label="base")
+        axes[1].set_xlabel("Truth Value")
+        axes[1].set_ylabel("Error")
+        axes[1].set_title(f"Error For Truth Values")
+        axes[1].legend()
+        axes[1].grid(True)
+
+        input_error = np.abs(xtest - ytest)
+        output_error =  np.abs(preds_test - ytest)
+        improvement_in_error = input_error - output_error
+        min_val = int(min(ytest)//5) * 5
+        max_val = (int(max(ytest)//5) + 1) * 5
+        x_bins = np.arange(min_val, max_val+1, 5)
+        binned_data = []
+        x_positions=x_bins[:-1]
+        for i in range(len(x_bins)-1):
+            is_in_bin = (ytest >= x_bins[i]) & (ytest < x_bins[i+1])
+            bin_data = improvement_in_error[is_in_bin]
+            # correct for small bins, need at least 2 data points
+            if len(bin_data) == 1:
+                bin_data = np.hstack([bin_data, bin_data])
+            elif len(bin_data) == 0:
+                bin_data = np.array([np.nan, np.nan])
+            binned_data.append(bin_data)
+
+        # axes[2].scatter(ytest, input_error - output_error, alpha=0.5)
+        axes[2].violinplot(binned_data,
+                  showmeans=True,
+                  showmedians=True)
+        axes[2].set_xticks([y + 1 for y in range(len(binned_data))],
+                    labels=[str(item) for item in x_bins[:-1]])
+        axes[2].set_xlabel("Truth Value")
+        axes[2].set_ylabel("Improvement in Error From Model")
+        axes[2].set_title(f"Improvement of Baysian Model")
+        axes[2].grid(True)
+
+        plt.suptitle(f"Summary of Model Impact For {self.model_type} Distribution (STD={pred_std:0.3f})")
+        plt.tight_layout()
+        plot_path = os.path.join(current_output_dir, "test_output_comparrison.png")
+        plt.savefig(plot_path)
+        plt.close()
+        print(f"Surrogate impact plot saved to {plot_path}")
+
 
     def _apply_link(self, eta):
         if self.link == "exp":
@@ -143,26 +247,26 @@ class BaysianLinearRegressor:
     def fit(self, X, y):
         """Fit the model and store the PyMC model and posterior InferenceData."""
         rng = np.random.default_rng(6420)
-        with pm.Model() as model:
+        with pm.Model() as pm_model:
             # Mutable predictor container: its values can be replaced at prediction time.
-            x_data = pm.Data("X_data", X)
+            # x_data = pm.Data("X_data", X)
 
             # TODO: fit the model and save relevant information
             b0 = build_model(name="b0", **self.b0_params)
             b1 = build_model(name="b1", shape=X.shape[0], **self.b1_params)
-            eta = b0 + b1 * x_data
+            eta = b0 + b1 * X
             mu = pm.Deterministic("mu", self._apply_link(eta))
-            model = get_model_type(self.model_type)
+            self.model = get_model_type(self.model_type)
             
             if self.needs_support:
                 # create support variable for non-mean values like sigma/beta variables
                 support_var = build_model(**self.model_support_params)
                 support_kwargs = {self.model_support_params["name"]: support_var}
                 # use support variable when making the model using the observed y values
-                likelihood = model("likelihood", mu=mu, observed=y, **support_kwargs)
+                likelihood = self.model("likelihood", mu=mu, observed=y, **support_kwargs)
             else:
                 # initialize the model using the observed y values
-                likelihood = model("likelihood", mu=mu, observed=y)
+                likelihood = self.model("likelihood", mu=mu, observed=y)
 
             self.trace = pm.sample(
                 draws=self.samples,
@@ -176,14 +280,16 @@ class BaysianLinearRegressor:
             # Save pointwise log-likelihoods for later LOO/WAIC comparisons.
             self.trace = pm.compute_log_likelihood(
                 self.trace,
-                model=self.model,
+                model=pm_model,
                 var_names=["likelihood"],
                 extend_inferencedata=True,
             )
 
-        self.model = model
+        self.pm_model = pm_model
         self.idata = self.trace
         self._fitted = True
+        self.X_train = X
+        self.y_train = y
 
         return self
 
@@ -202,19 +308,55 @@ class BaysianLinearRegressor:
         # b0_draws = np.asarray(posterior["b0"]).reshape(-1)
         # b1_draws = np.asarray(posterior["b1"]).reshape(-1)
         b0_draws = np.asarray(posterior["b0"]).reshape(-1)
-        b1_draws = np.asarray(posterior["b1"]).mean(axis=-1).reshape(-1)
+
+        if self.local_inference <= 0:
+            # use all
+            closest_idxs = np.array([[i for i in range(self.X_train.shape[0])] for i in range(len(X))])
+        else:
+            # use k closest samples for each point to inference
+            num_to_pick = min(self.X_train.shape[0], self.local_inference)
+            closest_idxs = []
+            for x_val in X:
+                abs_diffs = np.abs(self.X_train - x_val)
+                diff_argsort = np.argsort(abs_diffs)
+                current_idxs = diff_argsort[:num_to_pick]
+                closest_idxs.append(current_idxs)
+
+        b1_arr = np.asarray(posterior["b1"])
+        # select reference points for each point to inference over
+        b1_expanded_arr = np.array([b1_arr[...,idxs] for idxs in closest_idxs])  # shape (n_inference, n_chains, n_samples, n_reference_points)
+        # average over reference points
+        b1_expanded_arr = b1_expanded_arr.mean(axis=-1)  # shape (n_inference, n_chains, n_samples, n_reference_points)
+        b1_draws = b1_expanded_arr.T.reshape(-1, len(X))  # shape (n_chains*n_samples, n_inference)
+
+        # # randomly select draws for inference, affects variability
+        # n_samples = min(len(b1_draws), self.predict_samples) if self.predict_samples > 0 else len(b1_draws)
+        # idxs = np.arange(len(b1_draws))
+        # random_idxs_b1_mask = np.zeros(b1_draws.shape)
+        # for i in range(len(X)):
+        #     random_idx = np.random.choice(idxs, n_samples, replace=False)
+        #     random_idxs_b1_mask[random_idx, i] = 1
+
+        # random_idxs_b1_mask = random_idxs_b1_mask == 1
+        # random_idxs_b0 = np.random.choice(idxs, n_samples, replace=False)  # shape is predict_samples
+        # b1_draws = b1_draws[random_idxs_b1_mask].reshape(-1, len(X))  # ensure shape is unchanged since mask flattens array
+        # b0_draws = b0_draws[random_idxs_b0]
 
         # apply b0 + b1 * X using numpy broadcast operations
-        eta_draws = b0_draws[:, None] + b1_draws[:, None] * X[None, :]
+        eta_draws = b0_draws[:, None] + b1_draws * X  # shape (n_chains*n_samples, n_inference)
         if self.link == "exp":
             # Clip only to avoid numerical overflow for extreme posterior draws.
             mu_draws = np.exp(np.clip(eta_draws, -700, 700))
         else:
             mu_draws = eta_draws
 
+        mu = mu_draws.mean(axis=0)
+        tau = np.asarray(posterior[self.model_support_params["name"]]).mean()
+        std = 1/(tau**0.5)
+        sample = np.random.normal(mu, std)
         if return_samples:
-            return mu_draws
-        return mu_draws.mean(axis=0)
+            return sample, mu, tau
+        return sample
 
     def predict_interval(self, X, credible_interval=0.95):
         """Return posterior-mean predictions and equal-tailed intervals."""
